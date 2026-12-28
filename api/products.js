@@ -26,6 +26,8 @@ let lastBodyJson = null
 const CACHE_TTL_MS = 30_000
 const STALE_TTL_MS = 10 * 60 * 1000
 const EDGE_CACHE_CONTROL = 'public, s-maxage=60, stale-while-revalidate=600'
+// The full catalog is a multi-MB row, so hold it at the CDN far longer to limit database egress.
+const FULL_CATALOG_CACHE_CONTROL = 'public, s-maxage=21600, stale-while-revalidate=86400'
 const MAX_LIMIT = 5000
 // Version check for ETag. We keep this cheap and only run it if the client sends If-None-Match.
 // albums_cache is rebuilt in one shot and uses a uniform synced_at per rebuild.
@@ -143,7 +145,7 @@ export async function webHandler(request) {
             status: 304,
             headers: {
               'Access-Control-Allow-Origin': '*',
-              'Cache-Control': EDGE_CACHE_CONTROL,
+              'Cache-Control': FULL_CATALOG_CACHE_CONTROL,
               ETag: lastEtag,
               'X-Products-Not-Modified': '1',
               'X-Products-Cache': 'HIT',
@@ -156,7 +158,7 @@ export async function webHandler(request) {
           headers: {
             'Content-Type': 'application/json',
             'Access-Control-Allow-Origin': '*',
-            'Cache-Control': EDGE_CACHE_CONTROL,
+            'Cache-Control': FULL_CATALOG_CACHE_CONTROL,
             ...(lastEtag ? { ETag: lastEtag } : {}),
             'X-Products-Cache': 'HIT',
             'X-Products-Source': 'products_api_cache:memory',
@@ -175,7 +177,7 @@ export async function webHandler(request) {
               status: 304,
               headers: {
                 'Access-Control-Allow-Origin': '*',
-                'Cache-Control': EDGE_CACHE_CONTROL,
+                'Cache-Control': FULL_CATALOG_CACHE_CONTROL,
                 ETag: dbEtagOnly,
                 'X-Products-Not-Modified': '1',
                 'X-Products-Source': 'products_api_cache:etag',
@@ -193,7 +195,7 @@ export async function webHandler(request) {
             status: 304,
             headers: {
               'Access-Control-Allow-Origin': '*',
-              'Cache-Control': EDGE_CACHE_CONTROL,
+              'Cache-Control': FULL_CATALOG_CACHE_CONTROL,
               ETag: dbEtag,
               'X-Products-Not-Modified': '1',
               'X-Products-Source': 'products_api_cache',
@@ -212,7 +214,7 @@ export async function webHandler(request) {
             headers: {
               'Content-Type': 'application/json',
               'Access-Control-Allow-Origin': '*',
-              'Cache-Control': EDGE_CACHE_CONTROL,
+              'Cache-Control': FULL_CATALOG_CACHE_CONTROL,
               ETag: dbEtag,
               'X-Products-Source': 'products_api_cache',
             },
@@ -236,7 +238,7 @@ export async function webHandler(request) {
           status: 304,
           headers: {
             'Access-Control-Allow-Origin': '*',
-            'Cache-Control': EDGE_CACHE_CONTROL,
+            'Cache-Control': FULL_CATALOG_CACHE_CONTROL,
             ETag: etag,
             'X-Products-Not-Modified': '1',
           },
@@ -253,7 +255,7 @@ export async function webHandler(request) {
           headers: {
             'Content-Type': 'application/json',
             'Access-Control-Allow-Origin': '*',
-            'Cache-Control': EDGE_CACHE_CONTROL,
+            'Cache-Control': FULL_CATALOG_CACHE_CONTROL,
             ...(lastEtag ? { ETag: lastEtag } : {}),
             'X-Products-Cache': 'HIT',
           }
@@ -326,7 +328,7 @@ export async function webHandler(request) {
         'Access-Control-Allow-Origin': '*',
         'Access-Control-Allow-Methods': 'GET, OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type',
-        'Cache-Control': EDGE_CACHE_CONTROL,
+        'Cache-Control': isPagedRequest ? EDGE_CACHE_CONTROL : FULL_CATALOG_CACHE_CONTROL,
         ...(computedEtag ? { ETag: computedEtag } : {}),
         'X-Products-Source': 'albums_cache',
       },
