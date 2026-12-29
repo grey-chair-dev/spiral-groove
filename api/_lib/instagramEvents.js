@@ -1,31 +1,13 @@
 /**
  * Instagram → Neon events (replaces Make "Events From Instagram").
- * Fetches recent public posts via api-anything (logged-out getPosts, ~12),
- * LLM-extracts Spiral Groove attendable events, dedupes on fingerprint.
+ * Reads recent posts via Meta Business Discovery, LLM-extracts Spiral Groove
+ * attendable events, dedupes on fingerprint.
  */
 
-import './apiAnythingEnv.js'
-import { call, saveSite } from 'api-anything'
-import { readFileSync } from 'fs'
-import { dirname, join } from 'path'
-import { fileURLToPath } from 'url'
-
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const VENDORED_SPEC = join(__dirname, 'api-anything-sites', 'instagram.json')
-
-let siteEnsured = false
-
-/** Ensure Instagram ops exist (bundled package + vendored pin). */
-export function ensureInstagramSite() {
-  if (siteEnsured) return
-  try {
-    const spec = JSON.parse(readFileSync(VENDORED_SPEC, 'utf8'))
-    if (spec?.name === 'instagram' && Array.isArray(spec.operations)) saveSite(spec)
-  } catch {
-    // Bundled package sites/instagram.json is enough on Vercel.
-  }
-  siteEnsured = true
-}
+const GRAPH_URL = 'https://graph.facebook.com/v27.0'
+const DEFAULT_IG_USER_ID = '17841460914407885' // Grey Chair account that performs the lookup
+const MEDIA_FIELDS = 'caption,timestamp,permalink,media_type,media_url,thumbnail_url'
+const RATE_LIMIT_CODES = [4, 17, 32, 613, 80002]
 
 export function stripLlmJsonFences(text) {
   let s = String(text || '')
@@ -58,27 +40,49 @@ export function shouldInsertEvent(extracted) {
   return { ok: true }
 }
 
-export function mapApiAnythingPosts(rows) {
-  const list = Array.isArray(rows) ? rows : []
+export function mapDiscoveryPosts(media) {
+  const list = Array.isArray(media) ? media : []
   return list
-    .map((row) => {
-      const code = row?.['node.code'] || row?.node?.code || row?.code
+    .map((item) => {
+      const permalink = String(item?.permalink || '')
+      const code = permalink.match(/\/(?:p|reel|tv)\/([^/?#]+)/)?.[1]
       if (!code) return null
-      const caption = row?.['node.caption.text'] ?? row?.node?.caption?.text ?? row?.caption ?? ''
-      const a11y = row?.['node.accessibility_caption'] ?? row?.node?.accessibility_caption ?? ''
-      const image = row?.['node.display_uri'] ?? row?.node?.display_uri ?? null
+      // Videos need the still frame; Meta may also omit media_url on reels.
+      const image = item.media_type === 'VIDEO' ? item.thumbnail_url : item.media_url
       return {
-        code: String(code),
-        caption: String(caption || ''),
-        accessibilityCaption: String(a11y || ''),
-        mediaUrl: image != null ? String(image) : null,
-        permalink: `https://www.instagram.com/p/${code}/`,
+        code,
+        caption: String(item.caption || ''),
+        timestamp: item.timestamp || null,
+        mediaUrl: image || null,
+        permalink,
       }
     })
     .filter(Boolean)
 }
 
-export function eventExtractionPrompt({ caption, accessibilityCaption, nowIso, timezone }) {
+/** "Saturday, 2026-12-26 14:05" in the shop's timezone, or null. */
+export function localPostTime(timestamp, timezone) {
+  const date = new Date(timestamp || '')
+  if (Number.isNaN(date.getTime())) return null
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: timezone,
+      weekday: 'long',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
+    })
+      .formatToParts(date)
+      .map((part) => [part.type, part.value]),
+  )
+  return `${parts.weekday}, ${parts.year}-${parts.month}-${parts.day} ${parts.hour}:${parts.minute}`
+}
+
+export function eventExtractionPrompt({ caption, timestamp, nowIso, timezone }) {
+  const zone = timezone || 'America/New_York'
   return `You are an event extraction engine for Spiral Groove Records (a record shop; captions often say "the shop" or "our store" — that means Spiral Groove Records).
 
 Given an Instagram post, determine whether it represents a real-world event
@@ -96,7 +100,8 @@ If it IS an event, extract and normalize the details.
 
 Rules:
 - Do NOT invent dates or times.
-- Relative dates like "this Saturday" or "tonight" must be resolved using "today" below (no post timestamp available).
+- Resolve relative dates like "this Saturday" or "tonight" against the date the post was published ("Posted" below), not today.
+- Use "Today" only to tell whether the event is upcoming or already over.
 - If the post is only a recap of a past event with no upcoming invite, set event_type="recap" (and is_event can still be true only if you also extract the past show; prefer is_event=false for pure recaps).
 - If the event location is clearly elsewhere (not the shop / Spiral Groove), set is_event=false.
 - Prefer is_event=true when a named artist is invited to play at the shop on a dated day.
@@ -119,9 +124,9 @@ Return format (always exactly this shape):
 
 Post data:
 - Caption: ${caption || '(empty)'}
-- Accessibility caption (may include a posted-on date hint): ${accessibilityCaption || '(empty)'}
+- Posted (shop local time): ${localPostTime(timestamp, zone) || '(unknown)'}
 - Today (ISO): ${nowIso}
-- Timezone: ${timezone || 'America/New_York'}
+- Timezone: ${zone}
 `
 }
 
@@ -138,27 +143,43 @@ export class InstagramFetchError extends Error {
 }
 
 /**
- * @param {{ username?: string, callImpl?: typeof call }} [opts]
+ * @param {{ username?: string, token?: string, igUserId?: string, fetchImpl?: typeof fetch }} [opts]
  */
 export async function fetchRecentPosts(opts = {}) {
-  ensureInstagramSite()
+  const token = opts.token ?? process.env.META_PAGE_ACCESS_TOKEN
+  if (!token) throw new InstagramFetchError('META_PAGE_ACCESS_TOKEN not set', { class: 'auth' })
+
+  const igUserId = opts.igUserId || process.env.META_IG_USER_ID || DEFAULT_IG_USER_ID
   const username = String(opts.username || process.env.INSTAGRAM_USERNAME || 'spiral_groove_records_').replace(/^@/, '')
-  const callImpl = opts.callImpl || call
-  const result = await callImpl('instagram', 'getPosts', { username })
-  if (!result?.ok) {
-    const cls = String(result?.class || result?.error?.class || 'other')
-    throw new InstagramFetchError(result?.reason || result?.error?.message || `instagram getPosts failed (${cls})`, {
-      class: cls,
+  const url = new URL(`${GRAPH_URL}/${igUserId}`)
+  url.searchParams.set('fields', `business_discovery.username(${username}){media.limit(12){${MEDIA_FIELDS}}}`)
+
+  let response
+  let body
+  try {
+    // Token goes in a header so it never appears in a logged URL.
+    response = await (opts.fetchImpl || fetch)(url, {
+      headers: { Authorization: `Bearer ${token}` },
+      signal: AbortSignal.timeout(20000),
     })
+    body = await response.json()
+  } catch (e) {
+    throw new InstagramFetchError(`Instagram request failed: ${e?.message || e}`)
   }
-  return mapApiAnythingPosts(result.data)
+
+  if (!response.ok || body?.error) {
+    const code = body?.error?.code
+    const cls = code === 190 ? 'auth' : RATE_LIMIT_CODES.includes(code) ? 'rate' : 'other'
+    throw new InstagramFetchError(body?.error?.message || `Graph API HTTP ${response.status}`, { class: cls })
+  }
+  return mapDiscoveryPosts(body?.business_discovery?.media?.data)
 }
 
 /**
  * @param {{
  *   query: (sql: string, params?: any[]) => Promise<{ rows: any[], rowCount?: number }>,
  *   complete: (prompt: string) => Promise<string>,
- *   fetchPosts?: () => Promise<ReturnType<typeof mapApiAnythingPosts>>,
+ *   fetchPosts?: () => Promise<ReturnType<typeof mapDiscoveryPosts>>,
  *   now?: () => Date,
  *   dryRun?: boolean,
  *   sleepMs?: (ms: number) => Promise<void>,
@@ -196,7 +217,7 @@ export async function syncInstagramEvents(opts) {
       const raw = await complete(
         eventExtractionPrompt({
           caption: post.caption,
-          accessibilityCaption: post.accessibilityCaption,
+          timestamp: post.timestamp,
           nowIso,
           timezone,
         }),
@@ -221,7 +242,14 @@ export async function syncInstagramEvents(opts) {
     }
 
     if (dryRun) {
-      summary.skipped.push({ code: post.code, reason: 'dry_run', fingerprint })
+      summary.skipped.push({
+        code: post.code,
+        reason: 'dry_run',
+        fingerprint,
+        eventDate: extracted.event_date,
+        posted: localPostTime(post.timestamp, timezone),
+        hasImage: Boolean(post.mediaUrl),
+      })
       continue
     }
 

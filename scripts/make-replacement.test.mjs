@@ -318,11 +318,11 @@ test('alerts: email alerts@ via SMTP (no Slack/Make)', async () => {
 })
 
 
-// ---------- Instagram events (api-anything cutover) ----------
+// ---------- Instagram events (Business Discovery) ----------
 
 test('instagram events: map posts, fingerprint, gates, fence strip', async () => {
   const {
-    mapApiAnythingPosts,
+    mapDiscoveryPosts,
     fingerprintFor,
     shouldInsertEvent,
     parseEventExtraction,
@@ -332,22 +332,14 @@ test('instagram events: map posts, fingerprint, gates, fence strip', async () =>
   assert.equal(stripLlmJsonFences('```json\n{"a":1}\n```'), '{"a":1}')
   assert.deepEqual(parseEventExtraction('```json\n{"is_event":false}\n```'), { is_event: false })
 
-  const mapped = mapApiAnythingPosts([
-    {
-      'node.code': 'AbC',
-      'node.caption.text': 'Live Sat',
-      'node.accessibility_caption': 'Photo',
-      'node.display_uri': 'https://cdn.example/x.jpg',
-    },
+  const mapped = mapDiscoveryPosts([
+    { permalink: 'https://www.instagram.com/reel/AbC/', media_type: 'VIDEO', thumbnail_url: 'https://cdn.example/t.jpg', timestamp: '2026-12-26T19:05:00+0000' },
+    { permalink: 'https://www.instagram.com/p/DeF/', media_type: 'IMAGE', caption: 'Live Sat', media_url: 'https://cdn.example/x.jpg' },
+    { caption: 'no permalink' },
   ])
   assert.deepEqual(mapped, [
-    {
-      code: 'AbC',
-      caption: 'Live Sat',
-      accessibilityCaption: 'Photo',
-      mediaUrl: 'https://cdn.example/x.jpg',
-      permalink: 'https://www.instagram.com/p/AbC/',
-    },
+    { code: 'AbC', caption: '', timestamp: '2026-12-26T19:05:00+0000', mediaUrl: 'https://cdn.example/t.jpg', permalink: 'https://www.instagram.com/reel/AbC/' },
+    { code: 'DeF', caption: 'Live Sat', timestamp: null, mediaUrl: 'https://cdn.example/x.jpg', permalink: 'https://www.instagram.com/p/DeF/' },
   ])
 
   assert.equal(fingerprintFor('  Rosemat ', '2026-11-15'), 'rosemat2026-11-15')
@@ -386,7 +378,7 @@ test('instagram events: sync inserts once, skips duplicate', async () => {
     {
       code: 'X1',
       caption: 'Rosemat this Saturday 3-5',
-      accessibilityCaption: '',
+      timestamp: null,
       mediaUrl: null,
       permalink: 'https://www.instagram.com/p/X1/',
     },
@@ -396,6 +388,28 @@ test('instagram events: sync inserts once, skips duplicate', async () => {
   const b = await syncInstagramEvents({ query, complete, fetchPosts, sleepMs: async () => {}, dryRun: false })
   assert.equal(b.inserted, 0)
   assert.equal(b.skipped.some((s) => s.reason === 'duplicate'), true)
+})
+
+test('instagram events: Graph fetch, errors, post time in prompt', async () => {
+  const { fetchRecentPosts, eventExtractionPrompt } = await import('../api/_lib/instagramEvents.js')
+  const respond = (status, body) => async (url, init) => {
+    assert.equal(String(url).includes('tok'), false)
+    assert.equal(init.headers.Authorization, 'Bearer tok')
+    return new Response(JSON.stringify(body), { status })
+  }
+  const ok = { business_discovery: { media: { data: [{ permalink: 'https://www.instagram.com/p/Z/' }] } } }
+  const posts = await fetchRecentPosts({ token: 'tok', fetchImpl: respond(200, ok) })
+  assert.equal(posts[0].code, 'Z')
+
+  await assert.rejects(fetchRecentPosts({ token: '' }), { class: 'auth' })
+  for (const [code, cls] of [[190, 'auth'], [4, 'rate'], [100, 'other']]) {
+    const fetchImpl = respond(400, { error: { code, message: 'nope' } })
+    await assert.rejects(fetchRecentPosts({ token: 'tok', fetchImpl }), { class: cls })
+  }
+
+  // 03:00 UTC Sunday is still Saturday night at the shop.
+  const prompt = eventExtractionPrompt({ caption: 'tonight', timestamp: '2026-12-27T03:00:00+0000', nowIso: '2026-12-28T12:00:00Z' })
+  assert.match(prompt, /Posted \(shop local time\): Saturday, 2026-12-26 22:00/)
 })
 
 // ---------- Google reviews (Make cutover) ----------
