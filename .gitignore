@@ -35,3 +35,4 @@ QA_TEST_RESULTS.md__pycache__/
 *.pyc
 scripts/catalog_sync_state.json
 QA_TEST_RESULTS.md
+.env*

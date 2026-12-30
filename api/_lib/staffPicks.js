@@ -18,7 +18,7 @@
  *   STAFF_PICKS_LLM_PROVIDER  openai | anthropic (default: anthropic if key starts with sk-ant-)
  *   STAFF_PICKS_LLM_BASE_URL  (openai default https://api.openai.com/v1,
  *                             anthropic default https://api.anthropic.com)
- *   STAFF_PICKS_LLM_MODEL     (openai default gpt-4.1-mini; anthropic default claude-haiku-4-5-20251001)
+ *   STAFF_PICKS_LLM_MODEL     (openai default gpt-4.1-mini; anthropic default claude-haiku-5-5)
  */
 
 /** Stable advisory lock key (hashtext of this string inside Postgres). */
@@ -123,8 +123,9 @@ export function createCompleter(env = process.env, fetchImpl = fetch, opts = {})
   ).replace(/\/$/, '')
   const model =
     env.STAFF_PICKS_LLM_MODEL ||
-    (provider === 'anthropic' ? 'claude-haiku-4-5-20251001' : 'gpt-4.1-mini')
-  const maxTokens = Number(opts.maxTokens) > 0 ? Math.floor(Number(opts.maxTokens)) : 256
+    (provider === 'anthropic' ? 'claude-haiku-5-5' : 'gpt-4.1-mini')
+  // Haiku 5.5 adaptive thinking counts toward max_tokens; 256 was enough on Haiku 3/4.5 without it.
+  const maxTokens = Number(opts.maxTokens) > 0 ? Math.floor(Number(opts.maxTokens)) : 1024
 
   return async function complete(prompt) {
     if (!key) throw new Error('STAFF_PICKS_LLM_API_KEY (or ANTHROPIC_API_KEY / OPENAI_API_KEY) is not set')
@@ -137,10 +138,12 @@ export function createCompleter(env = process.env, fetchImpl = fetch, opts = {})
           'anthropic-version': '2023-06-01',
           'Content-Type': 'application/json',
         },
+        // No temperature/top_p/top_k — Haiku 5.5 returns 400 for non-default sampling params.
+        // effort:low keeps thinking light for short staff-pick quotes.
         body: JSON.stringify({
           model,
           max_tokens: maxTokens,
-          temperature: 1,
+          output_config: { effort: 'low' },
           messages: [{ role: 'user', content: prompt }],
         }),
         signal: AbortSignal.timeout(30_000),
@@ -153,7 +156,17 @@ export function createCompleter(env = process.env, fetchImpl = fetch, opts = {})
             .join('\n')
             .trim()
         : ''
-      if (!res.ok || !text) throwLlmFailure(provider, res.status, body)
+      if (!res.ok || !text) {
+        if (body?.stop_reason === 'refusal') {
+          throw new LlmProviderError('LLM other: model refused', {
+            kind: 'other',
+            status: res.status || 400,
+            provider,
+            rawType: 'refusal',
+          })
+        }
+        throwLlmFailure(provider, res.status, body)
+      }
       return text
     }
 
