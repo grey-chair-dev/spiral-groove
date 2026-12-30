@@ -45,7 +45,7 @@ Tests: `npm test`.
 | `SQUARE_WEBHOOK_SIGNATURE_KEY` | Signature key of the Square subscription below. Also locks `PATCH /api/orders/update` in production. |
 | `SQUARE_WEBHOOK_URL` | Exact URL registered with Square (must be **www** — default `https://www.spiralgrooverecords.com/api/square/webhook`). |
 | `WEBHOOK_SECRET` | Needed to call `/api/orders/update` by hand (`x-webhook-secret`) or POST `/api/staff-picks-weekly`. |
-| `STAFF_PICKS_LLM_API_KEY` | OpenAI key (or `OPENAI_API_KEY`). Optional `STAFF_PICKS_LLM_BASE_URL`, `STAFF_PICKS_LLM_MODEL` (default gpt-4.1-mini). |
+| `STAFF_PICKS_LLM_API_KEY` | Anthropic/OpenAI key (`sk-ant-…` → Anthropic). Optional `STAFF_PICKS_LLM_BASE_URL`, `STAFF_PICKS_LLM_MODEL` (defaults: `claude-haiku-5-5` / `gpt-4.1-mini`). |
 | `CRON_SECRET` | Optional; when set, crons must send it (Vercel Cron does this automatically). |
 
 ## Cutover (done)

@@ -61,7 +61,7 @@ export async function webHandler(request) {
   try {
     const result = await syncGoogleReviews({
       query,
-      complete: createCompleter(process.env, fetch, { maxTokens: 256 }),
+      complete: createCompleter(process.env, fetch, { maxTokens: 1024 }),
       dryRun,
     })
     logger.info('google_reviews_sync', { event: 'google_reviews_sync', ...result, results: undefined })
